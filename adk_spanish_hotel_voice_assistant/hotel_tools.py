@@ -1,5 +1,7 @@
 """Gemini function-calling declarations for hotel search.
 
+Amadeus GDS JSON is injected into the turn so the model cites verified prices (LLM09).
+
 Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
 """
 

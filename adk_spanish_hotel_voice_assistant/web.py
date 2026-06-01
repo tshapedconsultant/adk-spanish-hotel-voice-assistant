@@ -250,6 +250,7 @@ def create_app(
         if not isinstance(data, dict):
             return jsonify({"error": "Invalid JSON payload"}), 400
 
+        # ASI05: typed fields only — no dynamic execution of user-supplied structures.
         raw_text = data.get("text")
         if raw_text is not None and not isinstance(raw_text, str):
             return jsonify({"error": "Field 'text' must be a string"}), 400

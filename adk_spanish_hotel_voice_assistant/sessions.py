@@ -1,5 +1,7 @@
 """Session storage: in-process (single node) or Redis (horizontal scale).
 
+Bounded conversation history limits context poisoning (OWASP ASI06).
+
 Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
 """
 
@@ -27,6 +29,9 @@ except ImportError:  # pragma: no cover - optional dependency
     redis_lib = None  # type: ignore
     HAS_REDIS = False
 
+# Max user+assistant turns kept per session (ASI06 — context poisoning mitigation).
+MAX_CONVERSATION_TURNS = 20
+
 
 @dataclass
 class UserSession:
@@ -42,7 +47,7 @@ class UserSession:
     def add_message(self, role: str, content: str) -> None:
         """Track a chat message and retain only the most recent turns."""
         self.conversation_history.append({"role": role, "content": content})
-        self.conversation_history = self.conversation_history[-20:]
+        self.conversation_history = self.conversation_history[-MAX_CONVERSATION_TURNS:]
         self.last_activity = time.time()
 
 

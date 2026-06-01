@@ -1,5 +1,8 @@
 """Default booking handlers and callback wiring.
 
+Booking hooks run only on structured reservation fields and explicit confirmation
+(``should_invoke_booking_handler``)—never on arbitrary user instructions (ASI02).
+
 Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
 """
 

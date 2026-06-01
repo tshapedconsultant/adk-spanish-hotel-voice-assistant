@@ -1,5 +1,8 @@
 """Structured intent + entity extraction via Gemini (JSON schema or function calling).
 
+Enumerated intents and typed fields reduce tool misuse (OWASP ASI02); user text is
+analysis input only—routing never executes user-supplied code or instructions.
+
 Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
 """
 

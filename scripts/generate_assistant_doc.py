@@ -162,7 +162,9 @@ PAGES = [
                 "ASI09 Human-Agent Trust Exploitation: no filtrar trazas internas; confirmación "
                 "explícita de datos de reserva en el flujo conversacional.\n"
                 "ASI10 Rogue Agents: una sola superficie de herramientas controlada por el "
-                "desarrollador; sesiones aisladas por ID; Redis con prefijo de clave dedicado."
+                "desarrollador; sesiones aisladas por ID; Redis con prefijo de clave dedicado.\n"
+                "LLM09 Misinformation: integración Amadeus GDS; el modelo consume JSON verificado "
+                "(`buscar_disponibilidad_hotel`) en lugar de inventar tarifas cuando hay datos en contexto."
             ),
             (
                 "Acciones recomendadas para equipos: definir política de retención de sesiones y "

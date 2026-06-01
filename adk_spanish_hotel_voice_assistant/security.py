@@ -86,7 +86,10 @@ def parse_guest_count(value: Any, *, default: int = 1) -> int:
 
 
 def webhook_secret_matches(expected: str, provided: Optional[str]) -> bool:
-    """Compare secrets via SHA-256 digests (constant-time; no length oracle on the raw key)."""
+    """Compare secrets via SHA-256 digests and ``hmac.compare_digest`` (OWASP ASI03).
+
+    Raw secrets are never compared with ``==`` (that enables timing side-channels).
+    """
     if not expected:
         return True
     if provided is None:

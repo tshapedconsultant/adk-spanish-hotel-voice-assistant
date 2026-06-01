@@ -4,6 +4,16 @@ ADK Spanish Hotel Reservation Voice Assistant
 **Author:** Andres Lage  
 **Copyright:** © 2026 Andrés Lage (GNU GPL v3.0 — see [LICENSE](LICENSE)).
 
+Spanish **voice and text** hotel booking assistant (**Gemini + Flask + Redis**)
+published as a reference implementation for applying the
+[**OWASP Top 10 for Agentic Applications**](https://genai.owasp.org) (December 2025)
+layer by layer on a real system—not as a bolt-on security module at the end, but as
+architectural choices from the first line of code (identity, context, tools, execution,
+observability).
+
+Behind a simple confirmation screen sits multiple mechanisms so the agent does not take
+wrong decisions, run out-of-context actions, or follow malicious instructions in user text.
+
 This project provides a **Spanish-speaking hotel reservation assistant** that can run
 as a voice-first kiosk, a CLI/chatbot, and a small Flask-based webhook service.
 It is powered by **Google Gemini 3.5 Flash** (default: `gemini-3.5-flash`; set
@@ -87,24 +97,33 @@ conversation store; send it back on the next request to continue the same sessio
 
 Security (OWASP Agentic Top 10, 2026 alignment)
 ------------------------------------------------
-This assistant is designed with **OWASP Top 10 for Agentic Applications (2026)** in mind
-(GenAI Security Project; see [genai.owasp.org](https://genai.owasp.org)). Highlights:
+This assistant maps [**OWASP Top 10 for Agentic Applications (2026)**](https://genai.owasp.org)
+(GenAI Security Project; published December 2025) directly to architecture and code.
+Half of the controls are small, explicit checks; the other half are structural (routing,
+session store, tool surface, verified data sources).
 
-- **ASI01 / ASI06 (goal hijack, context poisoning):** Hardened Spanish system prompt; bounded
-  chat history; strict **UUID v4** validation for `session_id` on webhooks and `/session/<id>`.
-- **ASI02 (tool misuse):** Routing uses a **single structured schema / tool** with enumerated
-  intents; booking hooks do not execute user-supplied code.
-- **ASI03 (identity / privilege):** Optional **`WEBHOOK_API_KEY`** (`X-Webhook-Key` or
-  `Authorization: Bearer`) for webhook POST routes; optional **`SESSION_API_KEY`** for session
-  inspection; secrets compared with **SHA-256 + constant-time** `hmac.compare_digest`.
-  **Public deployments must set `WEBHOOK_API_KEY`** — without it, POST webhooks accept anonymous traffic by design.
-- **ASI05 (RCE):** No `eval` on user text; typed JSON fields; **`MAX_REQUEST_BYTES`** limits
-  body size (Flask `MAX_CONTENT_LENGTH`).
-- **ASI07 / ASI08 / ASI09:** Use **HTTPS** in production; generic **5xx** payloads; external
-  booking calls use **timeouts**; stack traces stay in logs, not API responses.
+| Category | Control in this repo | Where |
+|----------|----------------------|--------|
+| **ASI01 / ASI06** Goal hijack & context poisoning | Hardened Spanish system prompt; history capped at 20 turns; `session_id` must be **UUID v4** | `config.py` (`SYSTEM_PROMPT_ES`), `sessions.py`, `security.py`, `web.py` |
+| **ASI02** Tool misuse | Structured routing with **enumerated intents**; booking callbacks only run on typed fields + explicit user confirmation—never user-supplied code or instructions | `routing.py`, `booking.py` (`should_invoke_booking_handler`) |
+| **ASI03** Identity & privilege | `WEBHOOK_API_KEY` / `SESSION_API_KEY`; secrets compared via **SHA-256 digests** and **`hmac.compare_digest`** (never `==` on raw secrets—timing-safe) | `security.py` (`webhook_secret_matches`), `web.py` |
+| **ASI05** Unexpected code execution | No `eval`/`exec` on user input; webhook JSON fields type-checked; **`MAX_REQUEST_BYTES`** hard limit on body size | `web.py`, `config.py` |
+| **LLM09** Misinformation | **Amadeus GDS** for real availability and prices; model receives verified JSON in context and must not invent tariffs when Amadeus data is present | `amadeus_client.py`, `hotel_tools.py`, `hotel_search.py`, `SYSTEM_PROMPT_ES` |
+| **ASI07 / ASI08 / ASI09** (ops) | **HTTPS** in production; generic **5xx** responses; HTTP **timeouts** on external APIs; traces in logs only | `web.py`, `booking.py`, `amadeus_client.py` |
 
-Generated PDF documentation includes a **dedicated OWASP mapping section** with CC BY-SA 4.0
-attribution. Run `python scripts/generate_assistant_doc.py` to refresh `docs/hotel_voice_assistant_overview.pdf`.
+Highlights:
+
+- **ASI01 / ASI06:** Non-negotiable role limits in `SYSTEM_PROMPT_ES`; `MAX_TEXT_CHARS` on user text;
+  correlation IDs are server-issued UUID v4 only.
+- **ASI02:** `INTENT_ENUM` and JSON schema / function `emit_turn_routing`; `on_booking_request` is gated
+  until required reservation fields exist and the user confirms in natural language.
+- **ASI03:** Set **`WEBHOOK_API_KEY`** on any public deployment; without it, POST webhooks accept anonymous traffic by design.
+- **ASI05:** Flask `MAX_CONTENT_LENGTH` = `MAX_REQUEST_BYTES` (default 256 KiB).
+- **LLM09:** With `AMADEUS_CLIENT_ID` / `AMADEUS_CLIENT_SECRET`, tool `buscar_disponibilidad_hotel` returns live offers; the agent quotes those figures instead of inferring prices.
+
+Generated PDF documentation includes a **dedicated OWASP mapping section** (CC BY-SA 4.0
+attribution). Run `python scripts/generate_assistant_doc.py` to refresh `docs/hotel_voice_assistant_overview.pdf`.
+Interactive diagrams: [`docs/architecture.html`](docs/architecture.html) (also `/docs/architecture` when the webhook server runs).
 
 Guardrails and safety
 ---------------------
@@ -131,10 +150,10 @@ The tests cover:
 - Session expiration via `SessionManager.cleanup_expired_sessions`.
 - Flask `create_app` wiring and `/health` + `/webhook/trigger` with a stub agent.
 
-Real hotel prices (Amadeus GDS)
--------------------------------
+Real hotel prices (Amadeus GDS) — LLM09
+---------------------------------------
 Without Amadeus credentials the assistant may **simulate** bookings (`booking.py`).
-For **live availability and prices**:
+For **live availability and prices** (mitigates hallucinated rates — **OWASP LLM09**):
 
 1. Create a free app at [Amadeus for Developers](https://developers.amadeus.com/).
 2. Copy **API Key** and **API Secret** into `.env` as `AMADEUS_CLIENT_ID` and `AMADEUS_CLIENT_SECRET`.

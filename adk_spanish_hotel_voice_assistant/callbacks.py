@@ -1,6 +1,6 @@
 """Pluggable callback hooks for intents, booking, and errors.
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from __future__ import annotations

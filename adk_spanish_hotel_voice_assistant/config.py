@@ -1,6 +1,6 @@
 """Environment-driven configuration and logging.
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from __future__ import annotations
@@ -79,6 +79,9 @@ ENABLE_LLM_INTENT = os.getenv("ENABLE_LLM_INTENT", "false").lower() == "true"
 LLM_INTENT_OVERRIDE = os.getenv("LLM_INTENT_OVERRIDE", "false").lower() == "true"
 INTENT_CLASSIFIER_MODEL = os.getenv("INTENT_CLASSIFIER_MODEL", GEMINI_MODEL)
 MAX_TEXT_CHARS = int(os.getenv("MAX_TEXT_CHARS", "2000"))
+# LLM chat context window (sliding); session store may retain more (see sessions.MAX_CONVERSATION_TURNS).
+CHAT_HISTORY_MAX_TURNS = int(os.getenv("CHAT_HISTORY_MAX_TURNS", "10"))
+CHAT_HISTORY_MAX_CHARS = int(os.getenv("CHAT_HISTORY_MAX_CHARS", "12000"))
 MAX_REQUEST_BYTES = int(os.getenv("MAX_REQUEST_BYTES", str(256 * 1024)))
 MAX_AUDIO_BYTES = int(os.getenv("MAX_AUDIO_BYTES", str(5 * 1024 * 1024)))
 SESSION_API_KEY = os.getenv("SESSION_API_KEY", "")
@@ -91,6 +94,11 @@ TRUSTED_PROXY_HOPS = int(os.getenv("TRUSTED_PROXY_HOPS", "0"))
 
 REDIS_URL = os.getenv("REDIS_URL", "").strip()
 REDIS_KEY_PREFIX = os.getenv("REDIS_KEY_PREFIX", "adk:hotel:sess:")
+# Redis lock lease for session read-modify-write (seconds).
+REDIS_SESSION_LOCK_TIMEOUT = int(os.getenv("REDIS_SESSION_LOCK_TIMEOUT", "30"))
+REDIS_SESSION_LOCK_BLOCKING_TIMEOUT = int(
+    os.getenv("REDIS_SESSION_LOCK_BLOCKING_TIMEOUT", "10")
+)
 SESSION_TIMEOUT_MINUTES = int(os.getenv("SESSION_TIMEOUT_MINUTES", "30"))
 
 USE_STRUCTURED_ROUTING = os.getenv("USE_STRUCTURED_ROUTING", "true").lower() == "true"
@@ -112,6 +120,45 @@ USE_AMADEUS_HOTEL_TOOLS = (
 DEFAULT_HOTEL_CITY = os.getenv("DEFAULT_HOTEL_CITY", "Las Palmas")
 # Amadeus HTTP timeout (seconds). 401 retry doubles wall time; keep under typical proxy limits (~30s).
 AMADEUS_REQUEST_TIMEOUT = int(os.getenv("AMADEUS_REQUEST_TIMEOUT", "12"))
+
+# Simulated bookings when no PMS/Amadeus booking API (default false; set true only in dev).
+BOOKING_ALLOW_SIMULATION = (
+    os.getenv("BOOKING_ALLOW_SIMULATION", "false").strip().lower() in ("true", "1", "yes")
+)
+
+# Optional: disable /webhook/transcribe (audio is sent to Google Gemini Files API).
+ENABLE_VOICE_TRANSCRIPTION = (
+    os.getenv("ENABLE_VOICE_TRANSCRIPTION", "true").strip().lower() not in ("false", "0", "no")
+)
+
+
+def is_production_deploy() -> bool:
+    """Heuristic for production-like runtimes (not only legacy FLASK_ENV)."""
+    for var in ("APP_ENV", "ENV", "FLASK_ENV"):
+        if os.getenv(var, "").strip().lower() == "production":
+            return True
+    if os.getenv("KUBERNETES_SERVICE_HOST"):
+        return True
+    if os.getenv("POD_NAME") or os.getenv("HOSTNAME", "").startswith("adk-hotel-"):
+        return True
+    return False
+
+
+def booking_simulation_allowed() -> bool:
+    """Whether default_booking_handler may return a simulated reservation."""
+    if is_production_deploy():
+        return False
+    return BOOKING_ALLOW_SIMULATION
+
+
+def warn_if_rate_limit_per_replica() -> None:
+    """Log when multi-replica env suggests per-process rate limits stack."""
+    if os.getenv("POD_NAME") or os.getenv("KUBERNETES_SERVICE_HOST"):
+        logger.warning(
+            "Kubernetes/multi-replica deployment detected: WEBHOOK_RATE_LIMIT_PER_MINUTE "
+            "applies per process; effective quota ≈ limit × replica count unless you use "
+            "a shared limiter store."
+        )
 
 SYSTEM_PROMPT_ES = """Eres un asistente virtual especializado en reservas de hotel para un sitio web español.
 Tu función es ayudar a los usuarios a reservar habitaciones de hotel de manera eficiente y amigable.

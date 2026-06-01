@@ -1,6 +1,6 @@
 """Regression tests for LLM intent JSON parsing edge cases.
 
-Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from adk_spanish_hotel_voice_assistant.agent import GeminiAgent

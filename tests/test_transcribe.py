@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+# Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 
 """Transcription endpoint and helpers."""
 

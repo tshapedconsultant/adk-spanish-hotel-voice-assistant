@@ -2,7 +2,7 @@
 
 Bounded conversation history limits context poisoning (OWASP ASI06).
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from __future__ import annotations
@@ -12,14 +12,21 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .config import (
     REDIS_KEY_PREFIX,
+    REDIS_SESSION_LOCK_BLOCKING_TIMEOUT,
+    REDIS_SESSION_LOCK_TIMEOUT,
     REDIS_URL,
     SESSION_TIMEOUT_MINUTES,
     logger,
 )
+
+try:
+    from redis.exceptions import LockError as RedisLockError
+except ImportError:  # pragma: no cover - optional dependency
+    RedisLockError = Exception  # type: ignore[misc, assignment]
 
 try:
     import redis as redis_lib
@@ -33,6 +40,26 @@ except ImportError:  # pragma: no cover - optional dependency
 MAX_CONVERSATION_TURNS = 20
 
 
+def trim_conversation_for_llm(
+    messages: List[Dict[str, str]],
+    *,
+    max_turns: int,
+    max_chars: int,
+) -> List[Dict[str, str]]:
+    """Sliding window for Gemini context: last ``max_turns`` pairs, then char budget."""
+    if max_turns > 0:
+        cap = max(2, max_turns * 2)
+        messages = messages[-cap:]
+    if max_chars <= 0:
+        return messages
+    while messages and sum(len(m.get("content") or "") for m in messages) > max_chars:
+        if len(messages) <= 2:
+            messages = messages[-1:]
+            break
+        messages = messages[2:]
+    return messages
+
+
 @dataclass
 class UserSession:
     """Conversation context container stored per user."""
@@ -43,12 +70,50 @@ class UserSession:
     current_reservation: Optional[Dict[str, Any]] = None
     created_at: float = field(default_factory=time.time)
     last_activity: float = field(default_factory=time.time)
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def add_message(self, role: str, content: str) -> None:
-        """Track a chat message and retain only the most recent turns."""
-        self.conversation_history.append({"role": role, "content": content})
-        self.conversation_history = self.conversation_history[-MAX_CONVERSATION_TURNS:]
-        self.last_activity = time.time()
+        """Track a chat message and retain only the most recent turns.
+
+        Thread-safe via ``RLock``; safe for concurrent ``SessionManager.mutate_session``
+        calls (e.g. Waitress threads). Do not call on a session from ``get_session()``
+        without going through ``mutate_session`` — that bypasses the store lock.
+        """
+        with self._lock:
+            self.conversation_history.append({"role": role, "content": content})
+            self.conversation_history = self.conversation_history[-MAX_CONVERSATION_TURNS:]
+            self.last_activity = time.time()
+
+    def merge_reservation_entities(self, entities: Dict[str, Any]) -> None:
+        """Merge structured routing entities into ``current_reservation`` (thread-safe)."""
+        if not entities:
+            return
+        with self._lock:
+            base = dict(self.current_reservation or {})
+            gn = (entities.get("guest_name") or "").strip()
+            if gn:
+                base["guest_name"] = gn
+            for key in ("check_in", "check_out", "room_type", "ciudad"):
+                v = (entities.get(key) or "").strip()
+                if v:
+                    base[key] = v
+            g = entities.get("guests")
+            if isinstance(g, int) and g > 0:
+                base["guests"] = g
+            self.current_reservation = base if base else None
+            self.last_activity = time.time()
+
+    def copy_conversation_history(self) -> List[Dict[str, str]]:
+        """Return a snapshot of history for LLM context (consistent under concurrency)."""
+        with self._lock:
+            return list(self.conversation_history)
+
+    def copy_current_reservation(self) -> Optional[Dict[str, Any]]:
+        """Return a snapshot of in-progress reservation fields."""
+        with self._lock:
+            if self.current_reservation is None:
+                return None
+            return dict(self.current_reservation)
 
 
 def user_session_to_dict(session: UserSession) -> Dict[str, Any]:
@@ -74,7 +139,11 @@ def user_session_from_dict(data: Dict[str, Any]) -> UserSession:
 
 
 class SessionManager:
-    """In-memory session tracker with background cleanup (single process)."""
+    """In-memory session tracker with background cleanup (single process).
+
+    Mutations must use ``mutate_session``; ``get_session`` returns a live reference for
+    read-only inspection only (prefer ``UserSession.copy_*`` snapshot helpers).
+    """
 
     def __init__(self, timeout_minutes: Optional[int] = None):
         tm = (
@@ -97,6 +166,19 @@ class SessionManager:
     def get_session(self, session_id: str) -> Optional[UserSession]:
         with self._lock:
             return self.sessions.get(session_id)
+
+    def mutate_session(
+        self,
+        session_id: str,
+        mutator: Callable[[UserSession], None],
+    ) -> Optional[UserSession]:
+        """Apply ``mutator`` under the store lock (safe for concurrent Waitress threads)."""
+        with self._lock:
+            session = self.sessions.get(session_id)
+            if session is None:
+                return None
+            mutator(session)
+            return session
 
     def put_session(self, session: UserSession) -> None:
         """Persist updates (no-op reference for in-memory; Redis store overwrites)."""
@@ -153,6 +235,9 @@ class RedisSessionStore:
     def _key(self, session_id: str) -> str:
         return f"{self._prefix}{session_id}"
 
+    def _lock_key(self, session_id: str) -> str:
+        return f"{self._prefix}lock:{session_id}"
+
     def create_session(self, user_id: Optional[str] = None) -> UserSession:
         session = UserSession(session_id=str(uuid.uuid4()), user_id=user_id)
         raw = json.dumps(user_session_to_dict(session), ensure_ascii=False)
@@ -171,6 +256,44 @@ class RedisSessionStore:
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             logger.warning("Corrupt session %s: %s", session_id, exc)
             return None
+
+    def _release_session_lock(self, lock: Any, session_id: str, acquired: bool) -> None:
+        if not acquired:
+            return
+        try:
+            lock.release()
+        except RedisLockError:
+            logger.warning(
+                "Redis session lock for %s expired before release (lease too short or slow mutator)",
+                session_id,
+            )
+        except Exception as exc:  # pragma: no cover
+            logger.debug("Session lock release for %s: %s", session_id, exc)
+
+    def mutate_session(
+        self,
+        session_id: str,
+        mutator: Callable[[UserSession], None],
+    ) -> Optional[UserSession]:
+        """Read-modify-write under a Redis lock (avoids lost updates across workers)."""
+        lock = self._r.lock(
+            self._lock_key(session_id),
+            timeout=REDIS_SESSION_LOCK_TIMEOUT,
+            blocking_timeout=REDIS_SESSION_LOCK_BLOCKING_TIMEOUT,
+        )
+        acquired = lock.acquire(blocking=True)
+        if not acquired:
+            logger.warning("Could not acquire session lock for %s", session_id)
+            return None
+        try:
+            session = self.get_session(session_id)
+            if session is None:
+                return None
+            mutator(session)
+            self.put_session(session)
+            return session
+        finally:
+            self._release_session_lock(lock, session_id, acquired)
 
     def put_session(self, session: UserSession) -> None:
         session.last_activity = time.time()

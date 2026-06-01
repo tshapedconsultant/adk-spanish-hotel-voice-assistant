@@ -10,7 +10,7 @@ Implementation is split under this package; run with:
     python -m adk_spanish_hotel_voice_assistant
 
 Author: Andres Lage
-Copyright (c) 2026 Andres Lage. MIT License — see LICENSE at repository root.
+Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE at repository root.
 """
 
 from __future__ import annotations

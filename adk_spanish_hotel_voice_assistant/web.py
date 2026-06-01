@@ -1,6 +1,6 @@
 """Flask application factory and webhook routes (request-scoped via ``g``).
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 
 Rate limiting uses ``request.remote_addr``. When the app sits behind trusted reverse proxies,
 set ``TRUSTED_PROXY_HOPS`` (see ``config``) so Werkzeug ``ProxyFix`` rewrites the remote address
@@ -27,6 +27,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .callbacks import callbacks as _callbacks
 from .config import (
+    ENABLE_VOICE_TRANSCRIPTION,
     GEMINI_MODEL,
     GOOGLE_API_KEY,
     MAX_AUDIO_BYTES,
@@ -37,6 +38,7 @@ from .config import (
     WEBHOOK_API_KEY,
     WEBHOOK_RATE_LIMIT_PER_MINUTE,
     logger,
+    warn_if_rate_limit_per_replica,
 )
 from .amadeus_client import amadeus_configured
 from .transcribe import transcribe_audio
@@ -47,7 +49,19 @@ from .security import (
     validate_user_text_length,
     webhook_secret_matches,
 )
+from .sessions import RedisSessionStore, SessionManager
 from .throttler import SlidingWindowLimiter
+
+
+def _warn_in_memory_sessions_on_scale_out(session_manager: Any) -> None:
+    if isinstance(session_manager, RedisSessionStore):
+        return
+    if isinstance(session_manager, SessionManager):
+        logger.warning(
+            "Session store is in-memory (SessionManager). With multiple Gunicorn/Waitress "
+            "workers or Kubernetes replicas, each process has isolated session state — set "
+            "REDIS_URL for shared sessions."
+        )
 
 def _webhook_authorized() -> bool:
     expected = (current_app.config.get("WEBHOOK_API_KEY") or "").strip()
@@ -130,6 +144,10 @@ def create_app(
     else:
         app.extensions["webhook_limiter"] = None
 
+    warn_if_rate_limit_per_replica()
+    if session_manager is not None:
+        _warn_in_memory_sessions_on_scale_out(session_manager)
+
     @app.before_request
     def _assistant_request_context() -> None:
         ext = app.extensions.get("assistant") or {}
@@ -171,6 +189,17 @@ def create_app(
                     }
                 ),
                 429,
+            )
+
+        if not ENABLE_VOICE_TRANSCRIPTION:
+            return (
+                jsonify(
+                    {
+                        "error": "Voice transcription disabled",
+                        "hint": "Set ENABLE_VOICE_TRANSCRIPTION=true to enable",
+                    }
+                ),
+                503,
             )
 
         if not GOOGLE_API_KEY:
@@ -356,11 +385,12 @@ def create_app(
         session = sm.get_session(session_id)
         if not session:
             return jsonify({"error": "Session not found"}), 404
+        history = session.copy_conversation_history()
         return jsonify(
             {
                 "session_id": session.session_id,
                 "user_id": session.user_id,
-                "message_count": len(session.conversation_history),
+                "message_count": len(history),
                 "last_activity": session.last_activity,
                 "created_at": session.created_at,
             }

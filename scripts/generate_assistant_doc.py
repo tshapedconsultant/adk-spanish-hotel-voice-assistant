@@ -1,7 +1,7 @@
 """Generate the documentation PDF for the hotel voice assistant.
 
 Author: Andres Lage
-Copyright (c) 2026 Andres Lage. MIT License — see LICENSE at repository root.
+Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE at repository root.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ PAGES = [
         "subtitle": "Propósito y Resultados Clave",
         "paragraphs": [
             (
-                "Autor: Andres Lage. © 2026 Andres Lage. Licencia MIT (ver archivo LICENSE del "
+                "Autor: Andres Lage. © 2026 Andres Lage. Licencia GNU GPL v3.0 (ver archivo LICENSE del "
                 "repositorio). Las citas a estándares externos conservan sus licencias originales."
             ),
             (

@@ -1,6 +1,6 @@
 """Input validation and webhook authentication (OWASP Agentic-aligned controls).
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from __future__ import annotations
@@ -100,3 +100,21 @@ def webhook_secret_matches(expected: str, provided: Optional[str]) -> bool:
     he = hashlib.sha256(expected.encode("utf-8")).digest()
     hp = hashlib.sha256(provided_str.encode("utf-8")).digest()
     return hmac.compare_digest(he, hp)
+
+
+_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(
+            r"(?i)(api[_-]?key|password|secret|token|connection[_-]?string)(\s*[=:]\s*)(\S+)"
+        ),
+        r"\1\2[REDACTED]",
+    ),
+]
+
+
+def redact_sensitive_log_text(text: str) -> str:
+    """Redact secret-like substrings; preserves original ``=`` or ``:`` separator."""
+    out = text
+    for pattern, repl in _SECRET_PATTERNS:
+        out = pattern.sub(repl, out)
+    return out

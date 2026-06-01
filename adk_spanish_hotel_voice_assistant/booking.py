@@ -3,7 +3,7 @@
 Booking hooks run only on structured reservation fields and explicit confirmation
 (``should_invoke_booking_handler``)—never on arbitrary user instructions (ASI02).
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import requests
 
 from . import callbacks as _callbacks_mod
 from .amadeus_client import amadeus_configured
-from .config import logger
+from .config import booking_simulation_allowed, logger
 from .security import parse_guest_count
 
 _BOOKING_CONFIRM_RE = re.compile(
@@ -183,9 +183,10 @@ def default_booking_handler(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "timestamp": time.time(),
             }
 
-        if os.getenv("FLASK_ENV") == "production":
+        if not booking_simulation_allowed():
             raise RuntimeError(
-                "Sin HOTEL_BOOKING_API ni Amadeus: no ejecutar reserva simulada en producción"
+                "Sin HOTEL_BOOKING_API ni Amadeus: reserva simulada deshabilitada "
+                "(configure HOTEL_BOOKING_API, Amadeus booking, o BOOKING_ALLOW_SIMULATION=true en dev)"
             )
 
         logger.info("Simulated booking created for session %s", reservation.session_id)

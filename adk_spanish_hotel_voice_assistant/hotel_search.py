@@ -1,13 +1,13 @@
 """Real hotel availability via Amadeus GDS (buscar_disponibilidad_hotel).
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .amadeus_client import AmadeusError, amadeus_configured, amadeus_get
 from .config import DEFAULT_HOTEL_CITY, logger
@@ -43,29 +43,36 @@ _CITY_TO_IATA: Dict[str, str] = {
 _DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
 
+def _text_contains_city_name(text: str, city_name: str) -> bool:
+    """Whole-word match (avoids «parisa» matching «paris»)."""
+    pattern = rf"(?<!\w){re.escape(city_name)}(?!\w)"
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
 def infer_ciudad_from_text(text: str) -> str:
     """Keyword fallback when structured routing omits ciudad."""
     lower = (text or "").lower()
     if not lower:
         return ""
     for name in sorted(_CITY_TO_IATA.keys(), key=len, reverse=True):
-        if name in lower:
+        if _text_contains_city_name(lower, name):
             return " ".join(word.capitalize() for word in name.split())
     return ""
 
 
 def resolve_city_iata(ciudad: str) -> Optional[str]:
-    key = (ciudad or "").strip().lower()
+    """Map a city label to an Amadeus IATA city code.
+
+    Name/alias matching runs before 3-letter IATA codes (e.g. «madrid» → MAD).
+    Three-letter **uppercase** inputs (e.g. «MAD») match known IATA codes only; lowercase
+    «mad» / mixed «Mad» are not treated as codes (avoids ambiguous abbreviations).
+    """
+    raw = (ciudad or "").strip()
+    key = raw.lower()
     if not key:
-        return None
-    if len(key) == 3 and key.isalpha():
-        upper = key.upper()
-        if upper in set(_CITY_TO_IATA.values()):
-            return upper
         return None
     if key in _CITY_TO_IATA:
         return _CITY_TO_IATA[key]
-    # Whole-word / full-alias match only (avoid "san" → Tenerife/TCI false positives).
     padded = f" {key} "
     best_code: Optional[str] = None
     best_len = 0
@@ -76,7 +83,31 @@ def resolve_city_iata(ciudad: str) -> Optional[str]:
             if len(name) > best_len:
                 best_code = code
                 best_len = len(name)
-    return best_code
+    if best_code:
+        return best_code
+    if len(raw) == 3 and raw.isalpha() and raw.isupper():
+        if raw in set(_CITY_TO_IATA.values()):
+            return raw
+    return None
+
+
+def validate_stay_dates(check_in: str, check_out: str) -> Tuple[bool, str]:
+    """Semantic date checks before Amadeus calls (syntax via ``normalize_date``)."""
+    cin = normalize_date(check_in)
+    cout = normalize_date(check_out)
+    if not cin or not cout:
+        return False, "fechas_invalidas"
+    try:
+        d_in = datetime.strptime(cin, "%Y-%m-%d").date()
+        d_out = datetime.strptime(cout, "%Y-%m-%d").date()
+    except ValueError:
+        return False, "fechas_invalidas"
+    today = datetime.now().date()
+    if d_in < today:
+        return False, "check_in_en_pasado"
+    if d_out <= d_in:
+        return False, "check_out_no_posterior"
+    return True, ""
 
 
 def normalize_date(value: str) -> Optional[str]:
@@ -218,6 +249,21 @@ def buscar_disponibilidad_hotel(
             "ok": False,
             "error": "fechas_invalidas",
             "mensaje": "Indique check-in y check-out en formato YYYY-MM-DD (ej. 2026-06-15).",
+        }
+
+    ok_dates, date_err = validate_stay_dates(cin, cout)
+    if not ok_dates:
+        messages = {
+            "check_in_en_pasado": "La fecha de entrada no puede ser anterior a hoy.",
+            "check_out_no_posterior": "La fecha de salida debe ser posterior a la de entrada.",
+            "fechas_invalidas": "Revise las fechas de entrada y salida.",
+        }
+        return {
+            "ok": False,
+            "error": date_err,
+            "mensaje": messages.get(date_err, "Fechas de estancia no válidas."),
+            "check_in": cin,
+            "check_out": cout,
         }
 
     guests = max(1, int(huespedes or 1))

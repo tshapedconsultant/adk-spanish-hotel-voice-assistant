@@ -125,6 +125,20 @@ Generated PDF documentation includes a **dedicated OWASP mapping section** (CC B
 attribution). Run `python scripts/generate_assistant_doc.py` to refresh `docs/hotel_voice_assistant_overview.pdf`.
 Interactive diagrams: [`docs/architecture.html`](docs/architecture.html) (also `/docs/architecture` when the webhook server runs).
 
+Context window and scaling
+--------------------------
+- **Chat history:** `CHAT_HISTORY_MAX_TURNS` / `CHAT_HISTORY_MAX_CHARS` cap what Gemini receives each turn (sliding window). The session store may retain up to 20 turns for audit/UI.
+- **Multi-worker:** Set **`REDIS_URL`** when running Gunicorn, Waitress with multiple processes, or Kubernetes replicas; otherwise each worker has its own in-memory `session_id` map.
+
+Data privacy and deployment notes
+---------------------------------
+- **Voice transcription (`/webhook/transcribe`):** Audio is uploaded to the **Google Gemini Files API** for transcription. Guest utterances may include **PII** (names, travel dates, payment details spoken aloud). Disable with `ENABLE_VOICE_TRANSCRIPTION=false` when data sovereignty or vendor restrictions apply; logs record byte length and model id only, not transcript text at INFO level.
+- **Simulated bookings:** Off by default (`BOOKING_ALLOW_SIMULATION=false`). Production-like environments (`APP_ENV`, `ENV`, `FLASK_ENV=production`, Kubernetes) **never** allow simulation even if the flag is set.
+- **Rate limiting:** `WEBHOOK_RATE_LIMIT_PER_MINUTE` is **per process**. Multiple replicas multiply the effective quota; the server logs a warning when typical Kubernetes env vars are present. The in-process limiter runs periodic GC (`gc_interval_sec`, default 60s) so idle client IPs do not retain memory after traffic spikes.
+- **Redis sessions:** `REDIS_SESSION_LOCK_TIMEOUT` (default 30s) controls the lock lease; expired locks are released without raising `LockError` to the caller.
+- **Transcription:** uploaded Gemini Files are deleted with exponential backoff retries so audio is not left on Google's storage after failures.
+- **City → IATA mapping:** `hotel_search._CITY_TO_IATA` covers common demo cities only. Unknown cities return `ciudad_no_reconocida`; extend the map or integrate Amadeus location search for broader coverage.
+
 Guardrails and safety
 ---------------------
 - The `/webhook/trigger` and `/webhook/booking_event` endpoints validate that:

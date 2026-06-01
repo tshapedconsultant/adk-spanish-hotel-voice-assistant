@@ -1,6 +1,6 @@
 """Audio transcription via Gemini multimodal (demo microphone).
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from __future__ import annotations
@@ -117,6 +117,42 @@ def _wait_file_active(uploaded: object, *, timeout_sec: float = 45.0) -> object:
     raise TimeoutError("Tiempo de espera agotado al subir el audio")
 
 
+def _delete_gemini_file_with_retry(
+    file_name: str,
+    *,
+    max_attempts: int = 4,
+    initial_delay_sec: float = 0.5,
+) -> bool:
+    """Delete an uploaded Gemini file; retry with exponential backoff on failure."""
+    if not file_name or not HAS_GEMINI:
+        return True
+
+    delay = initial_delay_sec
+    for attempt in range(1, max_attempts + 1):
+        try:
+            genai.delete_file(file_name)
+            return True
+        except Exception as exc:
+            if attempt >= max_attempts:
+                logger.error(
+                    "Could not delete Gemini file %s after %s attempts: %s",
+                    file_name,
+                    max_attempts,
+                    exc,
+                )
+                return False
+            logger.warning(
+                "Gemini delete_file attempt %s/%s for %s failed: %s",
+                attempt,
+                max_attempts,
+                file_name,
+                exc,
+            )
+            time.sleep(delay)
+            delay = min(delay * 2.0, 8.0)
+    return False
+
+
 def _transcribe_with_upload(
     *,
     api_key: str,
@@ -154,10 +190,7 @@ def _transcribe_with_upload(
         if uploaded is not None:
             file_name = getattr(uploaded, "name", None)
             if file_name:
-                try:
-                    genai.delete_file(file_name)
-                except Exception:
-                    logger.debug("Could not delete uploaded file %s", file_name)
+                _delete_gemini_file_with_retry(file_name)
 
 
 def _transcribe_inline(

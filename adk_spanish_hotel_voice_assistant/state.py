@@ -4,7 +4,7 @@ Session storage uses ``SessionManager`` (thread-safe in-process lock) or Redis f
 multi-worker deployments. The Flask app is built via ``create_app`` with per-request
 ``g`` handles — route handlers do not rely on mutable module-level agent references.
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from __future__ import annotations
@@ -23,11 +23,16 @@ from .config import (
     is_preview_gemini_model,
     logger,
 )
-from .sessions import create_session_store
+from .sessions import RedisSessionStore, SessionManager, create_session_store
 from .voice import VoiceIO
 from .web import create_app
 
 session_manager = create_session_store()
+if isinstance(session_manager, SessionManager):
+    logger.warning(
+        "REDIS_URL not set: using in-memory sessions. Multi-worker HTTP deployments "
+        "require Redis (REDIS_URL) so all workers share the same session_id state."
+    )
 
 agent: Optional[GeminiAgent] = None
 if GOOGLE_API_KEY:

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+# Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 
 from types import SimpleNamespace
 
@@ -67,14 +67,17 @@ def test_gemini_agent_generates_response_and_keeps_context():
         assert captured["detected_intent"] == "booking_request"
         assert len(booking_calls) == 0
 
-        session = agent.session_manager.get_session(sid2)
-        session.current_reservation = {
-            "guest_name": "Ana Test",
-            "check_in": "2026-06-01",
-            "check_out": "2026-06-03",
-            "ciudad": "Madrid",
-        }
-        agent.session_manager.put_session(session)
+        agent.session_manager.mutate_session(
+            sid2,
+            lambda s: s.merge_reservation_entities(
+                {
+                    "guest_name": "Ana Test",
+                    "check_in": "2026-06-01",
+                    "check_out": "2026-06-03",
+                    "ciudad": "Madrid",
+                }
+            ),
+        )
 
         responses = iter(["Reserva confirmada."])
         agent._model_factory = lambda: StubModel(responses)

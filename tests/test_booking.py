@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+# Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 
 """Booking handler edge cases and completeness gate."""
 
@@ -53,6 +53,36 @@ def test_complete_data_without_confirmation_is_skipped():
     ok, reason = should_invoke_booking_handler(payload)
     assert ok is False
     assert reason == "awaiting_confirmation"
+
+
+def test_simulated_booking_blocked_without_flag(monkeypatch):
+    monkeypatch.delenv("HOTEL_BOOKING_API", raising=False)
+    monkeypatch.setattr(
+        "adk_spanish_hotel_voice_assistant.booking.amadeus_configured",
+        lambda: False,
+    )
+    monkeypatch.setattr(
+        "adk_spanish_hotel_voice_assistant.booking.booking_simulation_allowed",
+        lambda: False,
+    )
+    result = default_booking_handler(
+        {
+            "session_id": "s1",
+            "user_input": "Confirmo",
+            "guest_name": "Ana",
+            "check_in": "2026-06-01",
+            "check_out": "2026-06-03",
+            "ciudad": "Madrid",
+            "current_reservation": {
+                "guest_name": "Ana",
+                "check_in": "2026-06-01",
+                "check_out": "2026-06-03",
+                "ciudad": "Madrid",
+            },
+        }
+    )
+    assert result["status"] == "failed"
+    assert "simulada deshabilitada" in result["message"]
 
 
 def test_default_booking_handler_tolerates_non_numeric_guests():

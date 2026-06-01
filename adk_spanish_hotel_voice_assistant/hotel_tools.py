@@ -2,7 +2,7 @@
 
 Amadeus GDS JSON is injected into the turn so the model cites verified prices (LLM09).
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from __future__ import annotations
@@ -56,27 +56,42 @@ def format_amadeus_context_for_prompt(result: Dict[str, Any]) -> str:
     )
 
 
-def parse_function_call(response: Any) -> Optional[Dict[str, Any]]:
+def _function_call_from_part(part: Any) -> Optional[Dict[str, Any]]:
+    fc = getattr(part, "function_call", None)
+    if fc is None:
+        return None
+    name = getattr(fc, "name", "") or ""
+    args = getattr(fc, "args", None)
+    if args is None:
+        return {"name": name, "args": {}}
+    if hasattr(args, "items"):
+        return {"name": name, "args": dict(args)}
+    if isinstance(args, dict):
+        return {"name": name, "args": args}
+    return {"name": name, "args": {}}
+
+
+def parse_function_calls(response: Any) -> List[Dict[str, Any]]:
+    """Collect every function call in the model response (parallel tool use)."""
+    calls: List[Dict[str, Any]] = []
     try:
         candidates = getattr(response, "candidates", None) or []
         if not candidates:
-            return None
+            return calls
         parts = getattr(candidates[0].content, "parts", None) or []
         for part in parts:
-            fc = getattr(part, "function_call", None)
-            if fc is None:
-                continue
-            name = getattr(fc, "name", "") or ""
-            args = getattr(fc, "args", None)
-            if args is None:
-                return {"name": name, "args": {}}
-            if hasattr(args, "items"):
-                return {"name": name, "args": dict(args)}
-            if isinstance(args, dict):
-                return {"name": name, "args": args}
+            parsed = _function_call_from_part(part)
+            if parsed and parsed.get("name"):
+                calls.append(parsed)
     except (AttributeError, IndexError, TypeError):
-        return None
-    return None
+        return calls
+    return calls
+
+
+def parse_function_call(response: Any) -> Optional[Dict[str, Any]]:
+    """Backward-compatible: first function call only."""
+    calls = parse_function_calls(response)
+    return calls[0] if calls else None
 
 
 def execute_hotel_function(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -97,15 +112,25 @@ def build_hotel_tool() -> Any:
     return genai.types.Tool(function_declarations=[decl])
 
 
-def send_function_response(chat_session: Any, name: str, result: Dict[str, Any]) -> Any:
-    """Send tool result back to Gemini chat session."""
-    part = {
-        "function_response": {
-            "name": name,
-            "response": result,
+def send_function_responses(
+    chat_session: Any, calls: List[Dict[str, Any]], results: List[Dict[str, Any]]
+) -> Any:
+    """Send one or more tool results back to Gemini in a single turn."""
+    parts = [
+        {
+            "function_response": {
+                "name": call["name"],
+                "response": result,
+            }
         }
-    }
-    return chat_session.send_message(part)
+        for call, result in zip(calls, results)
+    ]
+    return chat_session.send_message(parts)
+
+
+def send_function_response(chat_session: Any, name: str, result: Dict[str, Any]) -> Any:
+    """Send a single tool result (compat wrapper)."""
+    return send_function_responses(chat_session, [{"name": name}], [result])
 
 
 def run_chat_with_hotel_tools(
@@ -133,9 +158,11 @@ def run_chat_with_hotel_tools(
 
     response = chat.send_message(user_input, **kwargs)
     for _ in range(max_tool_rounds):
-        call = parse_function_call(response)
-        if not call:
+        calls = parse_function_calls(response)
+        if not calls:
             return extract_response_text(response)
-        result = execute_hotel_function(call["name"], call.get("args") or {})
-        response = send_function_response(chat, call["name"], result)
+        results = [
+            execute_hotel_function(call["name"], call.get("args") or {}) for call in calls
+        ]
+        response = send_function_responses(chat, calls, results)
     return extract_response_text(response)

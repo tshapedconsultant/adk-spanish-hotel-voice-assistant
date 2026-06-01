@@ -1,6 +1,6 @@
 """Security helpers and webhook hardening.
 
-Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 import uuid
@@ -11,6 +11,7 @@ from adk_spanish_hotel_voice_assistant.security import (
     clamp_user_text,
     is_valid_session_id,
     parse_guest_count,
+    redact_sensitive_log_text,
     validate_user_text_length,
     webhook_secret_matches,
 )
@@ -35,6 +36,19 @@ def test_is_valid_session_id_accepts_uuid4():
 )
 def test_is_valid_session_id_rejects_malformed(bad):
     assert is_valid_session_id(bad) is False
+
+
+def test_redact_sensitive_log_text_preserves_separator():
+    assert redact_sensitive_log_text("api_key=hunter2") == "api_key=[REDACTED]"
+    assert redact_sensitive_log_text("api_key = hunter2") == "api_key = [REDACTED]"
+    assert redact_sensitive_log_text("token: abc123") == "token: [REDACTED]"
+    assert redact_sensitive_log_text("TOKEN:abc") == "TOKEN:[REDACTED]"
+
+
+def test_parse_guest_count_default_zero_means_unknown():
+    assert parse_guest_count(None, default=0) == 0
+    assert parse_guest_count("tres", default=0) == 0
+    assert parse_guest_count(2, default=0) == 2
 
 
 def test_webhook_secret_matches_uses_digest():

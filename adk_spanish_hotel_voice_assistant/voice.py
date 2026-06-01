@@ -1,6 +1,10 @@
 """Microphone input and TTS when optional dependencies are installed.
 
-Author: Andres Lage. Copyright (c) 2026 Andres Lage. MIT License — see LICENSE.
+pyttsx3 is not thread-safe; barge-in avoids ``engine.stop()`` from other threads
+(which can deadlock). Cancellation drains the queue and skips remaining sentences
+in the current utterance via a cooperative flag checked between sentences.
+
+Author: Andres Lage. Copyright (c) 2026 Andres Lage. GNU GPL v3.0 — see LICENSE.
 """
 
 from __future__ import annotations
@@ -8,7 +12,7 @@ from __future__ import annotations
 import queue
 import re
 import threading
-from typing import Optional
+from typing import Any, List, Optional
 
 from . import callbacks as _callbacks_mod
 from .config import HAS_SR, HAS_TTS, logger
@@ -18,8 +22,8 @@ if HAS_SR:
 if HAS_TTS:
     import pyttsx3
 
-# Queue sentinels (never use "" — that used to break the TTS worker thread).
 _SHUTDOWN = object()
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
 class VoiceIO:
@@ -31,7 +35,8 @@ class VoiceIO:
         self.recognizer = sr.Recognizer() if HAS_SR else None
         self.tts_engine = pyttsx3.init() if HAS_TTS else None
         self._tts_queue: "queue.Queue[object]" = queue.Queue()
-        self._tts_lock = threading.Lock()
+        self._engine_lock = threading.Lock()
+        self._cancel_speech = threading.Event()
         self._tts_thread = threading.Thread(target=self._tts_loop, daemon=True)
         self._tts_thread.start()
         if self.tts_engine:
@@ -76,28 +81,23 @@ class VoiceIO:
         self._tts_queue.put(text)
 
     def interrupt(self) -> None:
-        """Stop the current utterance and discard pending phrases (barge-in)."""
+        """Cooperative barge-in: cancel current phrase and drain pending queue."""
         if not HAS_TTS:
             return
 
-        with self._tts_lock:
-            if self.tts_engine:
-                try:
-                    self.tts_engine.stop()
-                except Exception as exc:  # pragma: no cover - platform specific
-                    logger.debug("TTS stop: %s", exc)
+        self._cancel_speech.set()
 
-            preserved_shutdown = False
-            while True:
-                try:
-                    item = self._tts_queue.get_nowait()
-                except queue.Empty:
-                    break
-                if item is _SHUTDOWN:
-                    preserved_shutdown = True
+        preserved_shutdown = False
+        while True:
+            try:
+                item = self._tts_queue.get_nowait()
+            except queue.Empty:
+                break
+            if item is _SHUTDOWN:
+                preserved_shutdown = True
 
-            if preserved_shutdown:
-                self._tts_queue.put(_SHUTDOWN)
+        if preserved_shutdown:
+            self._tts_queue.put(_SHUTDOWN)
 
     def stop(self) -> None:
         """Shut down the background TTS worker (alias: shutdown)."""
@@ -119,6 +119,23 @@ class VoiceIO:
             normalized += "."
         return normalized
 
+    @staticmethod
+    def _split_sentences(text: str) -> List[str]:
+        parts = _SENTENCE_SPLIT_RE.split(text.strip())
+        return [p.strip() for p in parts if p.strip()]
+
+    def _speak_text(self, engine: Any, text: str) -> None:
+        """Speak sentence-by-sentence so barge-in can abort without ``engine.stop()``."""
+        for sentence in self._split_sentences(text):
+            if self._cancel_speech.is_set():
+                return
+            try:
+                engine.say(sentence)
+                engine.runAndWait()
+            except Exception as exc:  # pragma: no cover - platform specific
+                logger.debug("TTS playback: %s", exc)
+                return
+
     def _tts_loop(self) -> None:  # pragma: no cover - hardware specific
         while True:
             try:
@@ -128,11 +145,13 @@ class VoiceIO:
                 if not isinstance(item, str) or not item.strip():
                     continue
 
+                self._cancel_speech.clear()
                 clean_text = self._clean_text_for_tts(item)
-                with self._tts_lock:
-                    if self.tts_engine:
-                        self.tts_engine.say(clean_text)
-                        self.tts_engine.runAndWait()
+                with self._engine_lock:
+                    engine = self.tts_engine
+                if not engine:
+                    continue
+                self._speak_text(engine, clean_text)
             except Exception as exc:
                 cb = _callbacks_mod.callbacks
                 if cb.on_error:
